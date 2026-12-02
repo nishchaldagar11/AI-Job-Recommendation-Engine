@@ -1,6 +1,6 @@
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
-
+from backend.auth import router as auth_router
 from resume_parser.parser import extract_text_from_pdf_bytes
 from resume_parser.extractor import extract_resume_details
 
@@ -9,6 +9,7 @@ app = FastAPI(
     description="AI-powered conversational job recommendation system",
     version="1.0.0"
 )
+app.include_router(auth_router)
 
 
 @app.get("/")
