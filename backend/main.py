@@ -14,7 +14,7 @@ from backend.auth import router as auth_router
 from backend.dependencies import get_current_user
 
 from database.connection import get_db
-from database.models import User, Resume
+from database.models import User, Resume, Skill, UserSkill
 
 from resume_parser.parser import extract_text_from_pdf_bytes
 from resume_parser.extractor import extract_resume_details
@@ -66,7 +66,7 @@ async def upload_resume(
             detail="Uploaded file is empty."
         )
 
-    # Extract resume text
+    # Extract resume text and details
     try:
         extracted_text = extract_text_from_pdf_bytes(file_bytes)
 
@@ -87,7 +87,7 @@ async def upload_resume(
             detail="Unable to process this PDF file."
         )
 
-    # Save resume in database
+    # Save resume and skills in one transaction
     try:
         new_resume = Resume(
             user_id=current_user.id,
@@ -96,6 +96,45 @@ async def upload_resume(
         )
 
         db.add(new_resume)
+
+        saved_skills = []
+
+        for skill_name in resume_details["skills"]:
+
+            # Find existing skill (case-insensitive)
+            skill = (
+                db.query(Skill)
+                .filter(Skill.name.ilike(skill_name))
+                .first()
+            )
+
+            # Create skill if it does not exist
+            if not skill:
+                skill = Skill(name=skill_name)
+                db.add(skill)
+                db.flush()
+
+            # Check existing user-skill mapping
+            existing_user_skill = (
+                db.query(UserSkill)
+                .filter(
+                    UserSkill.user_id == current_user.id,
+                    UserSkill.skill_id == skill.id
+                )
+                .first()
+            )
+
+            # Map skill to user if not already mapped
+            if not existing_user_skill:
+                db.add(
+                    UserSkill(
+                        user_id=current_user.id,
+                        skill_id=skill.id
+                    )
+                )
+
+            saved_skills.append(skill.name)
+
         db.commit()
         db.refresh(new_resume)
 
@@ -104,7 +143,7 @@ async def upload_resume(
 
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Unable to save resume in database."
+            detail="Unable to save resume and skills in database."
         )
 
     return {
@@ -112,6 +151,8 @@ async def upload_resume(
         "resume_id": str(new_resume.id),
         "user_id": str(current_user.id),
         "filename": new_resume.file_name,
+        "total_skills_saved": len(saved_skills),
+        "saved_skills": saved_skills,
         "resume_details": resume_details
     }
 
