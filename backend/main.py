@@ -10,7 +10,9 @@ from fastapi import (
     Depends,
     status,
 )
+
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.auth import router as auth_router
@@ -25,6 +27,7 @@ from database.models import (
     Job,
     JobRecommendation
 )
+
 from ai_engine import analyze_resume, recommend_jobs
 
 from resume_parser.parser import extract_text_from_pdf_bytes
@@ -40,6 +43,10 @@ app = FastAPI(
 app.include_router(auth_router)
 
 
+# --------------------------------------------------
+# HOME
+# --------------------------------------------------
+
 @app.get("/")
 def home():
     return {
@@ -48,12 +55,20 @@ def home():
     }
 
 
+# --------------------------------------------------
+# HEALTH CHECK
+# --------------------------------------------------
+
 @app.get("/health")
 def health_check():
     return {
         "status": "healthy"
     }
 
+
+# --------------------------------------------------
+# UPLOAD RESUME
+# --------------------------------------------------
 
 @app.post("/resume/upload", status_code=status.HTTP_201_CREATED)
 async def upload_resume(
@@ -168,6 +183,10 @@ async def upload_resume(
     }
 
 
+# --------------------------------------------------
+# GET MY RESUMES
+# --------------------------------------------------
+
 @app.get("/resume/my-resumes")
 def get_my_resumes(
     current_user: User = Depends(get_current_user),
@@ -192,6 +211,10 @@ def get_my_resumes(
         ]
     }
 
+
+# --------------------------------------------------
+# GENERATE JOB RECOMMENDATIONS
+# --------------------------------------------------
 
 @app.get("/jobs/recommendations")
 def get_job_recommendations(
@@ -320,4 +343,62 @@ def get_job_recommendations(
         "total_recommendations": len(recommendations),
         "saved_to_history": True,
         "recommendations": recommendations
+    }
+
+
+# --------------------------------------------------
+# GET RECOMMENDATION HISTORY
+# --------------------------------------------------
+
+@app.get("/jobs/recommendations/history")
+def get_recommendation_history(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Fetch recommendation batches belonging to logged-in user
+    batches = (
+        db.query(
+            JobRecommendation.batch_id,
+            JobRecommendation.resume_id,
+            Resume.file_name.label("resume_filename"),
+            func.min(JobRecommendation.created_at).label("generated_at"),
+            func.count(JobRecommendation.id).label("total_recommendations"),
+            func.avg(JobRecommendation.match_score).label("average_match_score")
+        )
+        .join(
+            Resume,
+            JobRecommendation.resume_id == Resume.id
+        )
+        .filter(
+            JobRecommendation.user_id == current_user.id,
+            Resume.user_id == current_user.id
+        )
+        .group_by(
+            JobRecommendation.batch_id,
+            JobRecommendation.resume_id,
+            Resume.file_name
+        )
+        .order_by(
+            func.min(JobRecommendation.created_at).desc()
+        )
+        .all()
+    )
+
+    history = []
+
+    for batch in batches:
+        history.append({
+            "batch_id": str(batch.batch_id),
+            "resume_id": str(batch.resume_id),
+            "resume_filename": batch.resume_filename,
+            "generated_at": batch.generated_at,
+            "total_recommendations": batch.total_recommendations,
+            "average_match_score": round(
+                float(batch.average_match_score), 2
+            )
+        })
+
+    return {
+        "total_batches": len(history),
+        "history": history
     }
