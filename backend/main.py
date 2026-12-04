@@ -1,4 +1,7 @@
 
+import uuid
+import json
+
 from fastapi import (
     FastAPI,
     UploadFile,
@@ -14,7 +17,15 @@ from backend.auth import router as auth_router
 from backend.dependencies import get_current_user
 
 from database.connection import get_db
-from database.models import User, Resume, Skill, UserSkill
+from database.models import (
+    User,
+    Resume,
+    Skill,
+    UserSkill,
+    Job,
+    JobRecommendation
+)
+from ai_engine import analyze_resume, recommend_jobs
 
 from resume_parser.parser import extract_text_from_pdf_bytes
 from resume_parser.extractor import extract_resume_details
@@ -179,4 +190,134 @@ def get_my_resumes(
             }
             for resume in resumes
         ]
+    }
+
+
+@app.get("/jobs/recommendations")
+def get_job_recommendations(
+    top_n: int = 10,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Validate top_n
+    if top_n < 1 or top_n > 50:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="top_n must be between 1 and 50."
+        )
+
+    # Fetch user's latest resume
+    latest_resume = (
+        db.query(Resume)
+        .filter(Resume.user_id == current_user.id)
+        .order_by(Resume.uploaded_at.desc())
+        .first()
+    )
+
+    if not latest_resume or not latest_resume.extracted_text:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Please upload a resume before requesting recommendations."
+        )
+
+    # Analyze resume using shared AI Engine
+    candidate_profile = analyze_resume(
+        latest_resume.extracted_text
+    )
+
+    if not candidate_profile["skills"]:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="No technical skills found in your resume."
+        )
+
+    # Fetch active jobs
+    active_jobs = (
+        db.query(Job)
+        .filter(Job.is_active.is_(True))
+        .all()
+    )
+
+    if not active_jobs:
+        return {
+            "message": "No active jobs available.",
+            "total_recommendations": 0,
+            "recommendations": []
+        }
+
+    # Prepare jobs for AI Engine
+    jobs_data = [
+        {
+            "id": str(job.id),
+            "title": job.title,
+            "company": job.company,
+            "description": job.description or ""
+        }
+        for job in active_jobs
+    ]
+
+    # Generate top recommendations
+    recommendations = recommend_jobs(
+        candidate_profile,
+        jobs_data,
+        top_n=top_n
+    )
+
+    # Return without creating an empty batch
+    if not recommendations:
+        return {
+            "message": "No matching job recommendations found.",
+            "total_recommendations": 0,
+            "recommendations": []
+        }
+
+    # Generate a unique batch ID
+    batch_id = uuid.uuid4()
+
+    # Prepare recommendation history records
+    recommendation_records = []
+
+    for recommendation in recommendations:
+
+        explanation_data = {
+            "matched_skills": recommendation["matched_skills"],
+            "missing_skills": recommendation["missing_skills"],
+            "total_required_skills": recommendation["total_required_skills"]
+        }
+
+        recommendation_record = JobRecommendation(
+            user_id=current_user.id,
+            job_id=uuid.UUID(recommendation["job_id"]),
+            resume_id=latest_resume.id,
+            batch_id=batch_id,
+            match_score=recommendation["match_score"],
+            explanation=json.dumps(explanation_data)
+        )
+
+        recommendation_records.append(recommendation_record)
+
+    # Save complete batch in one transaction
+    try:
+        db.add_all(recommendation_records)
+        db.commit()
+
+    except SQLAlchemyError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to save recommendation history."
+        )
+
+    # Return recommendations
+    return {
+        "message": "Job recommendations generated and saved successfully.",
+        "batch_id": str(batch_id),
+        "resume_id": str(latest_resume.id),
+        "candidate_name": candidate_profile["name"],
+        "total_candidate_skills": candidate_profile["total_skills"],
+        "candidate_skills": candidate_profile["skills"],
+        "total_recommendations": len(recommendations),
+        "saved_to_history": True,
+        "recommendations": recommendations
     }

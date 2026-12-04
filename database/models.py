@@ -20,7 +20,6 @@ from pgvector.sqlalchemy import Vector
 Base = declarative_base()
 
 
-
 class User(Base):
     __tablename__ = "users"
 
@@ -34,6 +33,16 @@ class User(Base):
     resumes = relationship("Resume", back_populates="user")
     user_skills = relationship("UserSkill", back_populates="user")
 
+    recommendations = relationship(
+        "JobRecommendation",
+        back_populates="user"
+    )
+
+    saved_jobs = relationship(
+        "SavedJob",
+        back_populates="user"
+    )
+
 
 class Resume(Base):
     __tablename__ = "resumes"
@@ -45,6 +54,11 @@ class Resume(Base):
     uploaded_at = Column(DateTime(timezone=True), server_default=func.now())
 
     user = relationship("User", back_populates="resumes")
+
+    recommendations = relationship(
+        "JobRecommendation",
+        back_populates="resume"
+    )
 
 
 class Job(Base):
@@ -62,7 +76,16 @@ class Job(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     job_skills = relationship("JobSkill", back_populates="job")
-    recommendations = relationship("JobRecommendation", back_populates="job")
+
+    recommendations = relationship(
+        "JobRecommendation",
+        back_populates="job"
+    )
+
+    saved_jobs = relationship(
+        "SavedJob",
+        back_populates="job"
+    )
 
 
 class Skill(Base):
@@ -111,18 +134,107 @@ class JobRecommendation(Base):
     __tablename__ = "job_recommendations"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
-    job_id = Column(UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=False)
+
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=False
+    )
+
+    job_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("jobs.id"),
+        nullable=False
+    )
+
+    resume_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("resumes.id"),
+        nullable=False
+    )
+
+    batch_id = Column(
+        UUID(as_uuid=True),
+        nullable=False,
+        default=uuid.uuid4,
+        index=True
+    )
+
     match_score = Column(Float, nullable=False)
     explanation = Column(Text)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
-    job = relationship("Job", back_populates="recommendations")
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+
+    user = relationship(
+        "User",
+        back_populates="recommendations"
+    )
+
+    job = relationship(
+        "Job",
+        back_populates="recommendations"
+    )
+
+    resume = relationship(
+        "Resume",
+        back_populates="recommendations"
+    )
+
+
+class SavedJob(Base):
+    __tablename__ = "saved_jobs"
+
+    id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=False
+    )
+
+    job_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("jobs.id"),
+        nullable=False
+    )
+
+    saved_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+
+    user = relationship(
+        "User",
+        back_populates="saved_jobs"
+    )
+
+    job = relationship(
+        "Job",
+        back_populates="saved_jobs"
+    )
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "job_id"),
+    )
 
 
 class JobEmbedding(Base):
     __tablename__ = "job_embeddings"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    job_id = Column(UUID(as_uuid=True), ForeignKey("jobs.id"), unique=True, nullable=False)
+
+    job_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("jobs.id"),
+        unique=True,
+        nullable=False
+    )
+
     embedding = Column(Vector(384), nullable=False)
