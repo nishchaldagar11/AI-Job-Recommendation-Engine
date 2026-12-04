@@ -25,7 +25,8 @@ from database.models import (
     Skill,
     UserSkill,
     Job,
-    JobRecommendation
+    JobRecommendation,
+    SavedJob
 )
 
 from ai_engine import analyze_resume, recommend_jobs
@@ -401,4 +402,160 @@ def get_recommendation_history(
     return {
         "total_batches": len(history),
         "history": history
+    }
+
+# --------------------------------------------------
+# SAVE JOB
+# --------------------------------------------------
+
+@app.post("/jobs/{job_id}/save", status_code=status.HTTP_201_CREATED)
+def save_job(
+    job_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Check whether job exists
+    job = (
+        db.query(Job)
+        .filter(Job.id == job_id)
+        .first()
+    )
+
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job not found."
+        )
+
+    # Check whether job is already saved by this user
+    existing_saved_job = (
+        db.query(SavedJob)
+        .filter(
+            SavedJob.user_id == current_user.id,
+            SavedJob.job_id == job_id
+        )
+        .first()
+    )
+
+    if existing_saved_job:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You have already saved this job."
+        )
+
+    # Save job
+    try:
+        saved_job = SavedJob(
+            user_id=current_user.id,
+            job_id=job_id
+        )
+
+        db.add(saved_job)
+        db.commit()
+        db.refresh(saved_job)
+
+    except SQLAlchemyError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to save job."
+        )
+
+    return {
+        "message": "Job saved successfully.",
+        "saved_job_id": str(saved_job.id),
+        "job_id": str(job.id),
+        "job_title": job.title,
+        "company": job.company
+    }
+
+
+# --------------------------------------------------
+# GET MY SAVED JOBS
+# --------------------------------------------------
+
+@app.get("/jobs/saved")
+def get_saved_jobs(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    saved_jobs = (
+        db.query(SavedJob, Job)
+        .join(
+            Job,
+            SavedJob.job_id == Job.id
+        )
+        .filter(
+            SavedJob.user_id == current_user.id
+        )
+        .order_by(
+            SavedJob.saved_at.desc()
+        )
+        .all()
+    )
+
+    return {
+        "total_saved_jobs": len(saved_jobs),
+        "saved_jobs": [
+            {
+                "saved_job_id": str(saved_job.id),
+                "job_id": str(job.id),
+                "title": job.title,
+                "company": job.company,
+                "location": job.location,
+                "description": job.description,
+                "experience_required": job.experience_required,
+                "salary_min": job.salary_min,
+                "salary_max": job.salary_max,
+                "saved_at": saved_job.saved_at
+            }
+            for saved_job, job in saved_jobs
+        ]
+    }
+
+
+
+# --------------------------------------------------
+# REMOVE SAVED JOB
+# --------------------------------------------------
+
+@app.delete("/jobs/{job_id}/save")
+def remove_saved_job(
+    job_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Find saved job belonging to the logged-in user
+    saved_job = (
+        db.query(SavedJob)
+        .filter(
+            SavedJob.user_id == current_user.id,
+            SavedJob.job_id == job_id
+        )
+        .first()
+    )
+
+    if not saved_job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Saved job not found."
+        )
+
+    # Remove saved job
+    try:
+        db.delete(saved_job)
+        db.commit()
+
+    except SQLAlchemyError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to remove saved job."
+        )
+
+    return {
+        "message": "Job removed from saved jobs successfully.",
+        "job_id": str(job_id)
     }
