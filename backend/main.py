@@ -9,6 +9,7 @@ from fastapi import (
     HTTPException,
     Depends,
     status,
+    Query,
 )
 
 from sqlalchemy.orm import Session
@@ -25,8 +26,9 @@ from database.models import (
     Skill,
     UserSkill,
     Job,
+    JobSkill,
     JobRecommendation,
-    SavedJob
+    SavedJob,
 )
 
 from ai_engine import analyze_resume, recommend_jobs
@@ -404,6 +406,7 @@ def get_recommendation_history(
         "history": history
     }
 
+
 # --------------------------------------------------
 # SAVE JOB
 # --------------------------------------------------
@@ -515,7 +518,6 @@ def get_saved_jobs(
     }
 
 
-
 # --------------------------------------------------
 # REMOVE SAVED JOB
 # --------------------------------------------------
@@ -558,4 +560,135 @@ def remove_saved_job(
     return {
         "message": "Job removed from saved jobs successfully.",
         "job_id": str(job_id)
+    }
+
+
+# --------------------------------------------------
+# SEARCH AND FILTER JOBS
+# --------------------------------------------------
+
+@app.get("/jobs/search")
+def search_jobs(
+    keyword: str = None,
+    location: str = None,
+    min_salary: int = None,
+    max_salary: int = None,
+    experience: str = None,
+    skill: str = None,
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=10, ge=1, le=100),
+    sort_by: str = Query(
+        default="latest",
+        pattern="^(latest|oldest|title)$"
+    ),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Search only active jobs
+    query = db.query(Job).filter(
+        Job.is_active.is_(True)
+    )
+
+    # Keyword filter: title, company, description
+    if keyword:
+        search_term = f"%{keyword.strip()}%"
+
+        query = query.filter(
+            (Job.title.ilike(search_term)) |
+            (Job.company.ilike(search_term)) |
+            (Job.description.ilike(search_term))
+        )
+
+    # Location filter
+    if location:
+        query = query.filter(
+            Job.location.ilike(f"%{location.strip()}%")
+        )
+
+    # Minimum salary filter
+    if min_salary is not None:
+        query = query.filter(
+            Job.salary_max >= min_salary
+        )
+
+    # Maximum salary filter
+    if max_salary is not None:
+        query = query.filter(
+            Job.salary_min <= max_salary
+        )
+
+    # Experience filter
+    if experience:
+        query = query.filter(
+            Job.experience_required.ilike(
+                f"%{experience.strip()}%"
+            )
+        )
+
+    # Skill filter: search in job description and mapped skills
+    if skill:
+        skill_term = f"%{skill.strip()}%"
+
+        query = query.filter(
+            (
+                Job.description.ilike(skill_term)
+            ) |
+            (
+                Job.job_skills.any(
+                    JobSkill.skill.has(
+                        Skill.name.ilike(skill_term)
+                    )
+                )
+            )
+        )
+
+    # Remove duplicate jobs
+    query = query.distinct()
+
+    # Total matching jobs before pagination
+    total_jobs = query.count()
+
+    # Sorting
+    if sort_by == "latest":
+        query = query.order_by(Job.created_at.desc())
+
+    elif sort_by == "oldest":
+        query = query.order_by(Job.created_at.asc())
+
+    elif sort_by == "title":
+        query = query.order_by(Job.title.asc())
+
+    # Pagination
+    offset = (page - 1) * limit
+
+    jobs = query.offset(offset).limit(limit).all()
+
+    return {
+        "total_jobs": total_jobs,
+        "page": page,
+        "limit": limit,
+        "total_pages": (total_jobs + limit - 1) // limit,
+        "filters": {
+            "keyword": keyword,
+            "location": location,
+            "min_salary": min_salary,
+            "max_salary": max_salary,
+            "experience": experience,
+            "skill": skill,
+            "sort_by": sort_by
+        },
+        "jobs": [
+            {
+                "job_id": str(job.id),
+                "title": job.title,
+                "company": job.company,
+                "location": job.location,
+                "description": job.description,
+                "experience_required": job.experience_required,
+                "salary_min": job.salary_min,
+                "salary_max": job.salary_max,
+                "created_at": job.created_at
+            }
+            for job in jobs
+        ]
     }
