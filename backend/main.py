@@ -692,3 +692,61 @@ def search_jobs(
             for job in jobs
         ]
     }
+
+
+@app.get("/jobs/{job_id}")
+def get_job_details(
+    job_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Validate UUID
+    try:
+        job_uuid = uuid.UUID(job_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid job ID format"
+        )
+
+    # Fetch active job
+    job = db.query(Job).filter(
+        Job.id == job_uuid,
+        Job.is_active.is_(True)
+    ).first()
+
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job not found"
+        )
+
+    # Fetch required skills
+    skills = (
+        db.query(
+            Skill.name,
+            JobSkill.is_required
+        )
+        .join(JobSkill, JobSkill.skill_id == Skill.id)
+        .filter(JobSkill.job_id == job.id)
+        .all()
+    )
+
+    return {
+        "job_id": str(job.id),
+        "title": job.title,
+        "company": job.company,
+        "location": job.location,
+        "description": job.description,
+        "experience_required": job.experience_required,
+        "salary_min": job.salary_min,
+        "salary_max": job.salary_max,
+        "skills": [
+            {
+                "name": skill.name,
+                "is_required": skill.is_required
+            }
+            for skill in skills
+        ],
+        "created_at": job.created_at
+    }
