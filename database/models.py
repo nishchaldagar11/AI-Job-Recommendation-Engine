@@ -43,6 +43,11 @@ class User(Base):
         back_populates="user"
     )
 
+    applications = relationship(
+        "JobApplication",
+        back_populates="user"
+    )
+
 
 class Resume(Base):
     __tablename__ = "resumes"
@@ -84,6 +89,11 @@ class Job(Base):
 
     saved_jobs = relationship(
         "SavedJob",
+        back_populates="job"
+    )
+
+    applications = relationship(
+        "JobApplication",
         back_populates="job"
     )
 
@@ -238,3 +248,56 @@ class JobEmbedding(Base):
     )
 
     embedding = Column(Vector(384), nullable=False)
+
+
+class JobApplication(Base):
+    __tablename__ = "job_applications"
+
+    id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=False
+    )
+
+    job_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("jobs.id"),
+        nullable=False
+    )
+
+    status = Column(
+        String(50),
+        nullable=False,
+        default="Applied"
+    )
+
+    applied_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+    user = relationship(
+        "User",
+        back_populates="applications"
+    )
+
+    job = relationship(
+        "Job",
+        back_populates="applications"
+    )
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "job_id"),
+    )

@@ -14,10 +14,11 @@ from fastapi import (
 
 from sqlalchemy.orm import Session
 from sqlalchemy import func
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from backend.auth import router as auth_router
 from backend.dependencies import get_current_user
+from backend.schemas import JobApplicationStatusUpdate
 
 from database.connection import get_db
 from database.models import (
@@ -29,6 +30,7 @@ from database.models import (
     JobSkill,
     JobRecommendation,
     SavedJob,
+    JobApplication,
 )
 
 from ai_engine import analyze_resume, recommend_jobs
@@ -691,6 +693,198 @@ def search_jobs(
             }
             for job in jobs
         ]
+    }
+
+
+
+# --------------------------------------------------
+# GET MY JOB APPLICATIONS
+# --------------------------------------------------
+
+@app.get("/jobs/applications")
+def get_my_applications(
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=10, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Fetch only applications belonging to the logged-in user.
+    query = (
+        db.query(JobApplication, Job)
+        .join(Job, JobApplication.job_id == Job.id)
+        .filter(JobApplication.user_id == current_user.id)
+    )
+
+    total_applications = query.count()
+
+    # Show the newest applications first.
+    applications = (
+        query
+        .order_by(JobApplication.applied_at.desc())
+        .offset((page - 1) * limit)
+        .limit(limit)
+        .all()
+    )
+
+    return {
+        "total_applications": total_applications,
+        "page": page,
+        "limit": limit,
+        "total_pages": (total_applications + limit - 1) // limit,
+        "applications": [
+            {
+                "application_id": str(application.id),
+                "job_id": str(job.id),
+                "job_title": job.title,
+                "company": job.company,
+                "location": job.location,
+                "status": application.status,
+                "applied_at": application.applied_at,
+                "updated_at": application.updated_at
+            }
+            for application, job in applications
+        ]
+    }
+
+
+
+
+# --------------------------------------------------
+# UPDATE JOB APPLICATION STATUS
+# --------------------------------------------------
+
+@app.patch("/jobs/applications/{application_id}")
+def update_application_status(
+    application_id: uuid.UUID,
+    payload: JobApplicationStatusUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Find only an application owned by the logged-in user.
+    application = (
+        db.query(JobApplication)
+        .filter(
+            JobApplication.id == application_id,
+            JobApplication.user_id == current_user.id
+        )
+        .first()
+    )
+
+    if not application:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job application not found."
+        )
+
+    try:
+        application.status = payload.status
+        db.commit()
+        db.refresh(application)
+
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to update job application status."
+        )
+
+    job = db.query(Job).filter(Job.id == application.job_id).first()
+
+    return {
+        "message": "Job application status updated successfully.",
+        "application": {
+            "application_id": str(application.id),
+            "job_id": str(application.job_id),
+            "job_title": job.title if job else None,
+            "company": job.company if job else None,
+            "status": application.status,
+            "applied_at": application.applied_at,
+            "updated_at": application.updated_at
+        }
+    }
+
+
+
+# --------------------------------------------------
+# APPLY FOR A JOB
+# --------------------------------------------------
+
+@app.post("/jobs/{job_id}/apply", status_code=status.HTTP_201_CREATED)
+def apply_for_job(
+    job_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Check whether the job exists and is active
+    job = (
+        db.query(Job)
+        .filter(
+            Job.id == job_id,
+            Job.is_active.is_(True)
+        )
+        .first()
+    )
+
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Active job not found."
+        )
+
+    # Check whether the user has already applied
+    existing_application = (
+        db.query(JobApplication)
+        .filter(
+            JobApplication.user_id == current_user.id,
+            JobApplication.job_id == job_id
+        )
+        .first()
+    )
+
+    if existing_application:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You have already applied for this job."
+        )
+
+    # Create and save the application
+    try:
+        application = JobApplication(
+            user_id=current_user.id,
+            job_id=job_id,
+            status="Applied"
+        )
+
+        db.add(application)
+        db.commit()
+        db.refresh(application)
+
+    except IntegrityError:
+        # The database unique constraint also protects against
+        # duplicate applications submitted at the same time.
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You have already applied for this job."
+        )
+
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to submit job application."
+        )
+
+    return {
+        "message": "Job application submitted successfully.",
+        "application": {
+            "application_id": str(application.id),
+            "job_id": str(job.id),
+            "job_title": job.title,
+            "company": job.company,
+            "status": application.status,
+            "applied_at": application.applied_at
+        }
     }
 
 
