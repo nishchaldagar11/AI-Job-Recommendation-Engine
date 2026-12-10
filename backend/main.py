@@ -1,6 +1,7 @@
 
 import uuid
 import json
+from datetime import datetime, timedelta, timezone
 
 from fastapi import (
     FastAPI,
@@ -695,6 +696,96 @@ def search_jobs(
         ]
     }
 
+
+
+# --------------------------------------------------
+# JOB APPLICATION ANALYTICS
+# --------------------------------------------------
+
+@app.get("/jobs/applications/analytics")
+def get_application_analytics(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Restrict every calculation to the authenticated user's applications.
+    base_query = db.query(JobApplication).filter(
+        JobApplication.user_id == current_user.id
+    )
+
+    total_applications = base_query.count()
+
+    # Include known statuses even when their count is zero.
+    status_breakdown = {
+        "Applied": 0,
+        "Shortlisted": 0,
+        "Interview": 0,
+        "Rejected": 0,
+        "Selected": 0
+    }
+
+    status_rows = (
+        db.query(
+            JobApplication.status,
+            func.count(JobApplication.id)
+        )
+        .filter(JobApplication.user_id == current_user.id)
+        .group_by(JobApplication.status)
+        .all()
+    )
+
+    for application_status, count in status_rows:
+        status_breakdown[application_status] = count
+
+    selected_count = status_breakdown.get("Selected", 0)
+    interview_count = status_breakdown.get("Interview", 0)
+
+    selection_rate = (
+        round((selected_count / total_applications) * 100, 2)
+        if total_applications else 0.0
+    )
+
+    interview_rate = (
+        round((interview_count / total_applications) * 100, 2)
+        if total_applications else 0.0
+    )
+
+    # Return monthly application counts for the last 180 days.
+    six_months_ago = datetime.now(timezone.utc) - timedelta(days=180)
+
+    month_expression = func.date_trunc(
+        "month",
+        JobApplication.applied_at
+    )
+
+    monthly_rows = (
+        db.query(
+            month_expression.label("month"),
+            func.count(JobApplication.id).label("total")
+        )
+        .filter(
+            JobApplication.user_id == current_user.id,
+            JobApplication.applied_at >= six_months_ago
+        )
+        .group_by(month_expression)
+        .order_by(month_expression)
+        .all()
+    )
+
+    monthly_activity = [
+        {
+            "month": row.month.strftime("%Y-%m"),
+            "applications": row.total
+        }
+        for row in monthly_rows
+    ]
+
+    return {
+        "total_applications": total_applications,
+        "status_breakdown": status_breakdown,
+        "selection_rate_percent": selection_rate,
+        "interview_rate_percent": interview_rate,
+        "monthly_activity_last_180_days": monthly_activity
+    }
 
 
 # --------------------------------------------------
